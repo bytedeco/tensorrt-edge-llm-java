@@ -1,0 +1,23 @@
+# Compiled binary artifacts
+target/
+*.class
+*.log
+hs_err_pid*
+core.*
+
+# IDE / editor
+.idea/
+.vscode/
+*.iml
+.DS_Store
+*~
+*.swp
+
+# Python / caches
+__pycache__/
+*.pyc
+scripts/.pch/
+
+# Local model / engine caches
+engines/
+/data

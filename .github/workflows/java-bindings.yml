@@ -1,0 +1,37 @@
+name: java-bindings
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Linux x86_64 — Maven dual-JAR verification
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Install Java glue + native classifier JARs
+        run: mvn -B -DskipTests install
+
+      - name: Verify JAR separation and file size limits
+        run: |
+          set -euo pipefail
+          M2="$HOME/.m2/repository/org/bytedeco/tensorrt-edge-llm/0.12.1-1.5.14"
+          jar tf "$M2/tensorrt-edge-llm-0.12.1-1.5.14.jar" | grep -q '^org/bytedeco/edgellm/'
+          if jar tf "$M2/tensorrt-edge-llm-0.12.1-1.5.14.jar" | grep -q '\.so'; then
+            echo "ERROR: native library found in Java glue JAR" >&2; exit 1
+          fi
+          jar tf "$M2/tensorrt-edge-llm-0.12.1-1.5.14-linux-x86_64.jar" | grep -q '^org/bytedeco/edgellm/libjniRuntime.so$'
+          find . -type f \( -name '*.so' -o -name '*.so.*' -o -name '*.jar' \) -size +99M -printf '%s %p\n' | tee /tmp/big
+          test ! -s /tmp/big

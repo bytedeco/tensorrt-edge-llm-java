@@ -1,0 +1,377 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>org.bytedeco</groupId>
+    <artifactId>tensorrt-edge-llm</artifactId>
+    <version>0.12.1-1.5.14</version>
+    <packaging>jar</packaging>
+
+    <name>TensorRT Edge-LLM Java Bridge</name>
+    <description>JavaCPP bindings for NVIDIA TensorRT Edge-LLM (Java API)</description>
+    <url>https://github.com/mullerhai/tensorrt-edge-llm-java</url>
+
+    <licenses>
+        <license>
+            <name>Apache License, Version 2.0</name>
+            <url>https://www.apache.org/licenses/LICENSE-2.0</url>
+            <distribution>repo</distribution>
+        </license>
+    </licenses>
+
+    <properties>
+        <maven.compiler.source>11</maven.compiler.source>
+        <maven.compiler.target>11</maven.compiler.target>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <javacpp.version>1.5.14</javacpp.version>
+        <!-- 平台目录按部署目标 GPU 架构区分: 每个 .so 只含单一架构的 CuTe DSL 产物,
+             运行时 JavaCPP 按 org.bytedeco.javacpp.platform 属性选择目录。 -->
+        <javacpp.platform>linux-x86_64</javacpp.platform>
+
+        <!-- parser.skip 控制 javacpp:parse（生成 Java 胶水层源码）
+             compiler.skip 控制 javacpp:build（编译 JNI native 动态库） -->
+        <javacpp.parser.skip>true</javacpp.parser.skip>
+        <!-- 预编译 native 库位于 native-stage/org/bytedeco/edgellm/，正常构建无需重新编译 JNI。
+             需要重新转译/编译 JNI 时用 -Djavacpp.compiler.skip=false 覆盖。 -->
+        <javacpp.compiler.skip>true</javacpp.compiler.skip>
+        <edgellm.native.dir>${project.basedir}/native-stage/org/bytedeco/edgellm</edgellm.native.dir>
+        <javacpp.build.compile>true</javacpp.build.compile>
+        <javacpp.build.generate>true</javacpp.build.generate>
+
+        <!-- 上游源码与依赖路径 -->
+        <edgellm.source.path>/home/muller/下载/TensorRT-Edge-LLM-0.12.1</edgellm.source.path>
+        <edgellm.include.path>${edgellm.source.path}/cpp</edgellm.include.path>
+        <edgellm.lib.path>${project.basedir}/target/upstream/edgellm/libs</edgellm.lib.path>
+        <tensorrt.include.path>/home/muller/trt10_root/include</tensorrt.include.path>
+        <tensorrt.lib.path>/home/muller/trt10_root/lib</tensorrt.lib.path>
+        <cuda.include.path>/home/muller/cuda-local/usr/local/cuda-13.2/targets/x86_64-linux/include</cuda.include.path>
+        <cuda.lib.path>/home/muller/cuda-local/usr/local/cuda-13.2/targets/x86_64-linux/lib</cuda.lib.path>
+
+        <!-- 部署目标 GPU 架构 (默认本机): 决定 CuTe DSL 产物与编译宏。
+             本机 4060 为 86; 未来部署 Blackwell 机器时:
+               mvn ... -Dedgellm.gpu.arch=120        (GeForce / RTX Blackwell)
+               mvn ... -Dedgellm.gpu.arch=100        (数据中心 Blackwell)
+               mvn ... -Dedgellm.gpu.arch=110        (Thor / IGX)
+             架构对应的头文件由 scripts/cutedsl_config.py 的 bake-dir 选项生成。 -->
+        <edgellm.gpu.arch>86</edgellm.gpu.arch>
+        <!-- 与 edgellm.gpu.arch 匹配的 CuTe DSL 头文件目录, 由 cutedsl_config.py 的 bake-dir 选项生成 -->
+        <edgellm.cutedsl.include>${project.basedir}/cutedsl-include</edgellm.cutedsl.include>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>javacpp</artifactId>
+            <version>${javacpp.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>javacpp-platform</artifactId>
+            <version>${javacpp.version}</version>
+        </dependency>
+        <!-- CUDA 运行时绑定。
+             用 cuda-platform 而不是 cuda: 前者是 platform 依赖, Maven 会自动带上
+             当前平台的 native 包 (cuda-<ver>-linux-x86_64.jar, 内含 libjnicudart 等),
+             否则运行时会报 UnsatisfiedLinkError: no jnicudart in java.library.path。
+             CUDA 12/13 的二进制可以由随包自带的 redist 提供, 也可以走系统安装。 -->
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>cuda-platform</artifactId>
+            <version>13.3-9.25-1.5.14</version>
+            <scope>compile</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>5.10.2</version>
+            <scope>test</scope>
+        </dependency>
+
+        <!-- JavaCPP PyTorch: 纯 Java 读取 safetensors / 导出 ONNX。
+             用于复刻上游 trtedge export 阶段 (checkpoint -> ONNX 产物),
+             不再依赖 Python。GPU native 库由 pytorch 的 linux-x86_64-gpu classifier 提供。
+             排除 pom 里那些与本项目无关的可选依赖 (arrow/duckdb/mujoco/...)。 -->
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>pytorch</artifactId>
+            <version>2.15.0-${javacpp.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>pytorch</artifactId>
+            <version>2.15.0-${javacpp.version}</version>
+            <classifier>${javacpp.platform}-gpu</classifier>
+            <scope>runtime</scope>
+        </dependency>
+        <!-- TensorRT 10.15 JavaCPP: ONNX -> .engine (nvonnxparser + nvinfer builder) -->
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>tensorrt</artifactId>
+            <version>10.15-1.5.13</version>
+        </dependency>
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>tensorrt</artifactId>
+            <version>10.15-1.5.13</version>
+            <classifier>${javacpp.platform}</classifier>
+            <scope>runtime</scope>
+        </dependency>
+        <!-- PyTorch 的 TensorOptions 会加载 OpenBLAS native 库 -->
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>openblas</artifactId>
+            <version>0.3.34-${javacpp.version}</version>
+            <classifier>${javacpp.platform}</classifier>
+            <scope>runtime</scope>
+        </dependency>
+        <!-- SentencePiece (UMT5 tokenizer): JavaCPP native binding + platform native jar -->
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>sentencepiece</artifactId>
+            <version>0.2.3-${javacpp.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.bytedeco</groupId>
+            <artifactId>sentencepiece</artifactId>
+            <version>0.2.3-${javacpp.version}</version>
+            <classifier>${javacpp.platform}</classifier>
+            <scope>runtime</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.13.0</version>
+                <configuration>
+                    <source>${maven.compiler.source}</source>
+                    <target>${maven.compiler.target}</target>
+                    <encoding>UTF-8</encoding>
+                </configuration>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
+                <configuration>
+                    <!-- native 冒烟测试需要手动启用: -Dedgellm.native.tests=true -->
+                    <skipTests>${edgellm.skip.native.tests}</skipTests>
+                </configuration>
+            </plugin>
+
+            <plugin>
+                <groupId>org.bytedeco</groupId>
+                <artifactId>javacpp</artifactId>
+                <version>${javacpp.version}</version>
+                <configuration>
+                    <platform>${javacpp.platform}</platform>
+                    <classPaths>
+                        <classPath>${project.build.outputDirectory}</classPath>
+                    </classPaths>
+                    <includePaths>
+                        <includePath>${edgellm.include.path}</includePath>
+                        <includePath>/home/muller/miniconda3/include</includePath>
+                        <includePath>${edgellm.source.path}/3rdParty/inja/include</includePath>
+                        <includePath>${edgellm.source.path}/3rdParty/xgrammar/include</includePath>
+                        <includePath>${project.basedir}/cuda-stubs</includePath>
+                        <includePath>${edgellm.cutedsl.include}</includePath>
+                        <includePath>${tensorrt.include.path}</includePath>
+                        <includePath>${cuda.include.path}</includePath>
+                    </includePaths>
+                    <linkPaths>
+                        <linkPath>${edgellm.lib.path}</linkPath>
+                        <linkPath>${tensorrt.lib.path}</linkPath>
+                        <linkPath>${cuda.lib.path}</linkPath>
+                    </linkPaths>
+                    <compilerOptions>
+                        <compilerOption>-std=c++17</compilerOption>
+                        <!-- CuTe DSL 宏随目标架构变化 (见 scripts/cutedsl_config.py), 例如 edgellm.gpu.arch=120 对应 Blackwell GeForce 配置 -->
+                        <compilerOption>-DCUTE_DSL_CAUSAL_CONV1D_ENABLED</compilerOption>
+                        <compilerOption>-DCUTE_DSL_F16_MOE_ENABLED</compilerOption>
+                        <compilerOption>-DCUTE_DSL_FMHA_ENABLED</compilerOption>
+                        <compilerOption>-DCUTE_DSL_GDN_ENABLED</compilerOption>
+                        <compilerOption>-DCUTE_DSL_GEMM_ENABLED</compilerOption>
+                        <compilerOption>-DCUTE_DSL_LAYERNORM_ENABLED</compilerOption>
+                        <compilerOption>-DCUTE_DSL_RMSNORM_ENABLED</compilerOption>
+                        <compilerOption>-DCUTE_DSL_SSD_ENABLED</compilerOption>
+                        <compilerOption>-DCUTE_DSL_INT4_FP16_GEMM_ENABLED</compilerOption>
+                        <compilerOption>-DCUTE_DSL_ARTIFACT_SMS=${edgellm.gpu.arch}</compilerOption>
+                        <compilerOption>-DCUTE_DSL_F16_MOE_ARTIFACT_SM=${edgellm.gpu.arch}</compilerOption>
+                        <compilerOption>-DCUTE_DSL_F16_MOE_ARTIFACT_SMS=${edgellm.gpu.arch}</compilerOption>
+                        <compilerOption>-DCUTE_DSL_LAYERNORM_ARTIFACT_SM=${edgellm.gpu.arch}</compilerOption>
+                        <compilerOption>-DCUTE_DSL_LAYERNORM_ARTIFACT_SMS=${edgellm.gpu.arch}</compilerOption>
+                        <compilerOption>-DCUTE_DSL_RMSNORM_ARTIFACT_SM=${edgellm.gpu.arch}</compilerOption>
+                        <compilerOption>-DCUTE_DSL_RMSNORM_ARTIFACT_SMS=${edgellm.gpu.arch}</compilerOption>
+                        <compilerOption>-DCUTE_DSL_SSD_ARTIFACT_SM=${edgellm.gpu.arch}</compilerOption>
+                        <compilerOption>-DCUTE_DSL_SSD_ARTIFACT_SMS=${edgellm.gpu.arch}</compilerOption>
+                        <compilerOption>-Wno-deprecated-declarations</compilerOption>
+                    </compilerOptions>
+                    <environmentVariables>
+                        <environmentVariable>
+                            <key>LIBRARY_PATH</key>
+                            <value>${edgellm.lib.path}:${tensorrt.lib.path}:${cuda.lib.path}</value>
+                        </environmentVariable>
+                    </environmentVariables>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>javacpp-parser</id>
+                        <phase>generate-sources</phase>
+                        <goals>
+                            <goal>parse</goal>
+                        </goals>
+                        <configuration>
+                            <skip>${javacpp.parser.skip}</skip>
+                            <classOrPackageNames>
+                                <classOrPackageName>org.bytedeco.edgellm.presets.CommonConfig</classOrPackageName>
+                                <classOrPackageName>org.bytedeco.edgellm.presets.RuntimeConfig</classOrPackageName>
+                                <classOrPackageName>org.bytedeco.edgellm.presets.SchedulerConfig</classOrPackageName>
+                                <classOrPackageName>org.bytedeco.edgellm.presets.SamplerConfig</classOrPackageName>
+                                <classOrPackageName>org.bytedeco.edgellm.presets.BuilderConfig</classOrPackageName>
+                                <classOrPackageName>org.bytedeco.edgellm.presets.MultimodalConfig</classOrPackageName>
+                                <classOrPackageName>org.bytedeco.edgellm.presets.ActionConfig</classOrPackageName>
+                                <classOrPackageName>org.bytedeco.edgellm.presets.ProfilingConfig</classOrPackageName>
+                                <classOrPackageName>org.bytedeco.edgellm.presets.BackendsConfig</classOrPackageName>
+                                <classOrPackageName>org.bytedeco.edgellm.presets.KernelsConfig</classOrPackageName>
+                                <classOrPackageName>org.bytedeco.edgellm.presets.PluginsConfig</classOrPackageName>
+                            </classOrPackageNames>
+                            <outputDirectory>${project.basedir}/src/main/java</outputDirectory>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>javacpp-compiler</id>
+                        <phase>process-classes</phase>
+                        <goals>
+                            <goal>build</goal>
+                        </goals>
+                        <configuration>
+                            <skip>${javacpp.compiler.skip}</skip>
+                            <compile>${javacpp.build.compile}</compile>
+                            <generate>${javacpp.build.generate}</generate>
+                            <classOrPackageNames>
+                                <classOrPackageName>org.bytedeco.edgellm.**</classOrPackageName>
+                            </classOrPackageNames>
+                            <outputDirectory>${project.build.directory}/javacpp</outputDirectory>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-resources-plugin</artifactId>
+                <version>3.3.1</version>
+                <executions>
+                    <execution>
+                        <id>stage-native-libraries</id>
+                        <phase>prepare-package</phase>
+                        <goals><goal>copy-resources</goal></goals>
+                        <configuration>
+                            <outputDirectory>${project.build.directory}/native/org/bytedeco/edgellm</outputDirectory>
+                            <resources>
+                                <resource>
+                                    <directory>${edgellm.native.dir}</directory>
+                                    <filtering>false</filtering>
+                                    <includes>
+                                        <include>*.so</include>
+                                        <include>*.so.*</include>
+                                        <include>*.dll</include>
+                                        <include>*.dylib</include>
+                                    </includes>
+                                </resource>
+                            </resources>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-jar-plugin</artifactId>
+                <version>3.4.1</version>
+                <executions>
+                    <!--
+                      native 库与 Java 胶水层分开发布 (两个 jar):
+                        * 主 jar               : 只有 .class / 资源, 不含任何 .so
+                        * -linux-x86_64.jar    : 只有 native 库
+
+                      native jar 内的布局是「平铺」的, 不带平台子目录:
+                        org/bytedeco/edgellm/libjniRuntime.so
+                      而不是:
+                        org/bytedeco/edgellm/linux-x86_64/libjniRuntime.so
+
+                      平台信息由 jar 的 classifier (-linux-x86_64) 表达, 不再重复
+                      写进包路径。加载侧由 presets/BaseTypeMap 的
+                      configureNativePaths() 设置 platform.library.path /
+                      preloadresource = org/bytedeco/edgellm/ 命中 JavaCPP
+                      findLibrary 里 libraryPath.equals(resource) 的特判,
+                      从而不追加平台子目录。
+                    -->
+                    <execution>
+                        <id>default-jar</id>
+                        <configuration>
+                            <excludes>
+                                <!-- Java 胶水层 jar 不夹带 native 库。
+                                     注意必须同时排除 *.so.*: 随包携带的
+                                     TensorRT / CUDA 库按 SONAME 命名
+                                     (libnvinfer.so.10, libnvrtc.so.13),
+                                     单靠 *.so 漏不掉它们。 -->
+                                <exclude>org/bytedeco/edgellm/*.so</exclude>
+                                <exclude>org/bytedeco/edgellm/*.so.*</exclude>
+                                <exclude>org/bytedeco/edgellm/*.dll</exclude>
+                                <exclude>org/bytedeco/edgellm/*.dylib</exclude>
+                            </excludes>
+                            <archive>
+                                <manifestEntries>
+                                    <Class-Path>javacpp-${javacpp.version}.jar</Class-Path>
+                                </manifestEntries>
+                            </archive>
+                        </configuration>
+                    </execution>
+                    <execution>
+                        <id>native-jar</id>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>jar</goal>
+                        </goals>
+                        <configuration>
+                            <classifier>${javacpp.platform}</classifier>
+                            <classesDirectory>${project.build.directory}/native</classesDirectory>
+                            <includes>
+                                <include>org/bytedeco/edgellm/*.so</include>
+                                <!-- SONAME 形式的依赖库: libnvinfer.so.10 等 -->
+                                <include>org/bytedeco/edgellm/*.so.*</include>
+                                <include>org/bytedeco/edgellm/*.dll</include>
+                                <include>org/bytedeco/edgellm/*.dylib</include>
+                            </includes>
+                            <archive>
+                                <manifestEntries>
+                                    <Class-Path>javacpp-${javacpp.version}.jar</Class-Path>
+                                </manifestEntries>
+                            </archive>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+        </plugins>
+    </build>
+
+    <profiles>
+        <profile>
+            <id>linux-x86_64</id>
+            <activation>
+                <activeByDefault>true</activeByDefault>
+            </activation>
+            <properties>
+                <!-- 部署目标架构由 -Dedgellm.gpu.arch=<N> 覆盖 (默认本机 86) -->
+                <edgellm.skip.native.tests>true</edgellm.skip.native.tests>
+            </properties>
+        </profile>
+    </profiles>
+</project>
